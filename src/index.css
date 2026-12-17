@@ -1,0 +1,121 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Times New Roman", Times, serif;
+    --font-display: "Times New Roman", Times, serif;
+    --font-mono: "Times New Roman", Times, serif;
+
+    --bg-canvas: #fafbfb;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f3f5f4;
+    --bg-input: #f3f5f4;
+    --border-main: #e5e7eb;
+    --text-main: #111827;
+    --text-sub: #374151;
+    --text-muted: #6b7280;
+    --accent-emerald: #00b96b;
+    --accent-soft: #ecfdf5;
+    --accent-amber: #D97706;
+  }
+
+  .dark {
+    --bg-canvas: #0a0c0b;
+    --bg-surface: #141716;
+    --bg-subtle: #1a1e1c;
+    --bg-input: #1a1e1c;
+    --border-main: #242927;
+    --text-main: #f9fafb;
+    --text-sub: #d1d5db;
+    --text-muted: #9ca3af;
+    --accent-emerald: #00b96b;
+    --accent-soft: rgba(0, 185, 107, 0.14);
+    --accent-amber: #F59E0B;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    font-size: 17px;
+    font-weight: 500;
+    line-height: 1.55;
+    letter-spacing: 0;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background-color: var(--bg-canvas);
+    color: var(--text-main);
+  }
+
+  .dark body {
+    background-color: #0a0c0b;
+    background-image: none;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+
+  button, input, select, textarea {
+    font-family: var(--font-sans);
+  }
+
+  table, table th, table td {
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+  }
+
+  table th {
+    font-weight: 700;
+  }
+
+  .font-mono, .tabular-nums {
+    font-family: "Times New Roman", Times, serif;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom scrollbars adapting to Light & Dark themes */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-canvas);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #64748B;
+}
+
+/* Vivid highlighted CID (sky/cyan) & MID (violet/purple) identifiers */
+.cid-glow {
+  color: #0284c7;
+  font-weight: 800;
+  text-shadow: 0 0 8px rgba(2, 132, 199, 0.22);
+}
+
+.dark .cid-glow {
+  color: #38bdf8;
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.42);
+}
+
+.mid-glow {
+  color: #7c3aed;
+  font-weight: 800;
+  text-shadow: 0 0 8px rgba(124, 58, 237, 0.2);
+}
+
+.dark .mid-glow {
+  color: #c084fc;
+  text-shadow: 0 0 10px rgba(192, 132, 252, 0.42);
+}
+
