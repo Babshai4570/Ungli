@@ -30,6 +30,7 @@ export const DEFAULT_SYNC_BOT_EMAIL = 'sheet-sync-bot@gen-lang-client-0569995543
 
 const SHEET_READ_CHUNK = 10000;
 const DB_BATCH_SIZE = 2500;
+const BOUNDARY_SCAN_INITIAL_WINDOW = 10000;
 const TAIL_HASH_WINDOW = 50;
 const NFCR_TAIL_HASH_WINDOW = 4500;
 const CONSECUTIVE_BLANK_BREAK_LIMIT = 100;
@@ -264,21 +265,21 @@ export async function resolveSheetAccessToken(ephemeralOAuthToken?: string): Pro
   };
 }
 
-export function scanBottomUpLastRealDataRow(columnArrays: unknown[][]): number {
+export function scanBottomUpLastRealDataRow(columnArrays: unknown[][], firstRow = 1): number {
   let maxLen = 0;
   for (const col of columnArrays) {
     if (Array.isArray(col) && col.length > maxLen) {
       maxLen = col.length;
     }
   }
-  for (let r = maxLen - 1; r >= 1; r--) {
+  for (let r = maxLen - 1; r >= (firstRow === 1 ? 1 : 0); r--) {
     for (const col of columnArrays) {
       if (Array.isArray(col) && r < col.length && isMeaningfulCell(col[r])) {
-        return r + 1;
+        return firstRow + r;
       }
     }
   }
-  return 1;
+  return firstRow === 1 ? 1 : firstRow - 1;
 }
 
 export function getTailMaxDateIso(
@@ -404,37 +405,88 @@ async function fetchSheetsV4Header(
   });
 }
 
-async function fetchLastRealDataRowV4(
+async function fetchSheetsV4RowCounts(
   spreadsheetId: string,
-  tabTitle: string,
-  anchorIndices: number[],
   accessToken: string
-): Promise<number> {
-  const safeSheet = `'${tabTitle.replace(/'/g, "''")}'`;
-  const colIndices = anchorIndices.length > 0 ? anchorIndices.slice(0, 4) : [0, 1, 2, 3];
-  const params = new URLSearchParams({
-    majorDimension: 'COLUMNS',
-    valueRenderOption: 'UNFORMATTED_VALUE',
-  });
-  for (const idx of colIndices) {
-    const colLetter = colIndexToA1Letter(idx);
-    params.append('ranges', `${safeSheet}!${colLetter}:${colLetter}`);
-  }
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${params.toString()}`;
-  return withRetryBackoff(`v4-boundary:${tabTitle}`, async () => {
+): Promise<Map<number, number>> {
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}?fields=sheets(properties(sheetId,gridProperties(rowCount)))`;
+  return withRetryBackoff(`v4-grid-rows:${spreadsheetId}`, async () => {
     const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
     if (res.status === 401 || res.status === 403) {
       throw new Error(`AUTH_${res.status}`);
     }
     if (!res.ok) {
-      throw new Error(`Sheets API v4 boundary scan failed (${res.status})`);
+      throw new Error(`Sheets API v4 metadata fetch failed (${res.status})`);
     }
     const json = (await res.json()) as {
-      valueRanges?: Array<{ values?: unknown[][] }>;
+      sheets?: Array<{
+        properties?: { sheetId?: number; gridProperties?: { rowCount?: number } };
+      }>;
     };
-    const columnArrays = (json.valueRanges ?? []).map((vr) => vr.values?.[0] ?? []);
-    return scanBottomUpLastRealDataRow(columnArrays);
+    return new Map(
+      (json.sheets ?? []).flatMap((sheet) => {
+        const sheetId = Number(sheet.properties?.sheetId);
+        const rowCount = Number(sheet.properties?.gridProperties?.rowCount);
+        return Number.isFinite(sheetId) && Number.isFinite(rowCount) && rowCount > 0
+          ? [[sheetId, rowCount] as const]
+          : [];
+      })
+    );
   });
+}
+
+async function fetchLastRealDataRowV4(
+  spreadsheetId: string,
+  tabTitle: string,
+  anchorIndices: number[],
+  accessToken: string,
+  rowCountHint = 0
+): Promise<number> {
+  const safeSheet = `'${tabTitle.replace(/'/g, "''")}'`;
+  const colIndices = anchorIndices.length > 0 ? anchorIndices.slice(0, 4) : [0, 1, 2, 3];
+  const fetchBoundaryColumns = async (startRow: number, endRow: number): Promise<unknown[][]> => {
+    const params = new URLSearchParams({
+      majorDimension: 'COLUMNS',
+      valueRenderOption: 'UNFORMATTED_VALUE',
+    });
+    for (const idx of colIndices) {
+      const colLetter = colIndexToA1Letter(idx);
+      const range = startRow === 1 ? `${colLetter}:${colLetter}` : `${colLetter}${startRow}:${colLetter}${endRow}`;
+      params.append('ranges', `${safeSheet}!${range}`);
+    }
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${params.toString()}`;
+    return withRetryBackoff(`v4-boundary:${tabTitle}:${startRow}-${endRow}`, async () => {
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(`AUTH_${res.status}`);
+      }
+      if (!res.ok) {
+        throw new Error(`Sheets API v4 boundary scan failed (${res.status})`);
+      }
+      const json = (await res.json()) as {
+        valueRanges?: Array<{ values?: unknown[][] }>;
+      };
+      return (json.valueRanges ?? []).map((vr) => vr.values?.[0] ?? []);
+    });
+  };
+
+  if (!Number.isFinite(rowCountHint) || rowCountHint <= 1) {
+    return scanBottomUpLastRealDataRow(await fetchBoundaryColumns(1, 0));
+  }
+
+  let endRow = Math.max(2, Math.trunc(rowCountHint));
+  let windowSize = BOUNDARY_SCAN_INITIAL_WINDOW;
+  while (endRow >= 2) {
+    const startRow = Math.max(2, endRow - windowSize + 1);
+    const columnArrays = await fetchBoundaryColumns(startRow, endRow);
+    const lastRealRow = scanBottomUpLastRealDataRow(columnArrays, startRow);
+    if (lastRealRow >= startRow) return lastRealRow;
+    endRow = startRow - 1;
+    windowSize = Math.min(windowSize * 2, endRow - 1);
+  }
+  return 1;
 }
 
 async function fetchSheetsV4Chunk(
@@ -598,6 +650,21 @@ export async function runSequentialSyncJob(params: {
     let needsSharing = false;
     let skippedByHashCount = 0;
     const permissionDeniedMap = new Map<string, { spreadsheetId: string; title: string }>();
+    const gridRowsBySpreadsheet = new Map<string, Promise<Map<number, number> | null>>();
+    const getCurrentGridRowCount = (tab: ServerTabConfigItem, token: string): Promise<number> => {
+      let rowCounts = gridRowsBySpreadsheet.get(tab.spreadsheetId);
+      if (!rowCounts) {
+        rowCounts = fetchSheetsV4RowCounts(tab.spreadsheetId, token).catch((err) => {
+          console.warn(
+            `Sheets metadata unavailable for "${tab.title}", using full-column boundary scan:`,
+            err instanceof Error ? err.message : err
+          );
+          return null;
+        });
+        gridRowsBySpreadsheet.set(tab.spreadsheetId, rowCounts);
+      }
+      return rowCounts.then((counts) => counts?.get(Number(tab.sheetId)) ?? 0);
+    };
 
     const processSingleTab = async (tab: ServerTabConfigItem): Promise<void> => {
       const sourceTabKey = `${tab.spreadsheetId}::${tab.title}::${tab.database}::${tab.monthKey}`;
@@ -616,15 +683,24 @@ export async function runSequentialSyncJob(params: {
       let skippedFast = false;
 
       const tryReadV4WithToken = async (tok: string): Promise<boolean> => {
-        const headers = await fetchSheetsV4Header(tab.spreadsheetId, tab.title, tok);
+        const [headers, currentGridRowCount] = await Promise.all([
+          fetchSheetsV4Header(tab.spreadsheetId, tab.title, tok),
+          getCurrentGridRowCount(tab, tok),
+        ]);
         if (!headers || headers.length === 0) return false;
 
         const anchorIndices = getBoundaryAnchorColIndices(headers, tab.database);
         const lastColLetter = colIndexToA1Letter(Math.max(27, headers.length - 1));
         const prevState = await storage.getSyncTabState(sourceTabKey);
 
-        asyncSyncState.phase = `Scanning 4-col bottom-up boundary for ${tab.title}...`;
-        const lastRealDataRow = await fetchLastRealDataRowV4(tab.spreadsheetId, tab.title, anchorIndices, tok);
+        asyncSyncState.phase = `Scanning recent 4-col boundary for ${tab.title}...`;
+        const lastRealDataRow = await fetchLastRealDataRowV4(
+          tab.spreadsheetId,
+          tab.title,
+          anchorIndices,
+          tok,
+          currentGridRowCount
+        );
 
         if (lastRealDataRow <= 1) {
           tabLastRowProcessed = 1;

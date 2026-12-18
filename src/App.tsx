@@ -93,7 +93,7 @@ function createInitialSummary(): RunningMonthSummary {
     runningMonthKey: monthKey,
     runningMonthLabel: formatMonthLabel(monthKey),
     latestDateIso: '',
-    lastUpdatedAt: Date.now(),
+    lastUpdatedAt: 0,
     periods: {
       daily: createEmptyPeriod('daily', monthKey),
       weekly: createEmptyPeriod('weekly', monthKey),
@@ -260,6 +260,7 @@ export default function App() {
   const [asyncSync, setAsyncSync] = useState<AsyncSyncState | null>(null);
   const [lastSyncMessage, setLastSyncMessage] = useState<string | null>(null);
   const syncInFlightRef = useRef(false);
+  const syncConfigEditedRef = useRef(false);
 
   // Boot directly from server PostgreSQL/SQLite aggregated summary + poll live status
   useEffect(() => {
@@ -348,7 +349,7 @@ export default function App() {
           st.error ? `Sync error: ${st.error}` : st.lastMessage || 'Sync completed cleanly.'
         );
         const remote = await fetchServerSummary();
-        if (!cancelled && remote?.summary) {
+        if (!cancelled && remote) {
           setSummary(normalizeSummary(remote.summary));
           setDataVersion((v) => v + 1);
         }
@@ -472,7 +473,7 @@ export default function App() {
     if (!isAdmin || !adminEmail) return;
     let cancelled = false;
     fetchAdminSyncConfig(adminEmail).then((remoteCfg) => {
-      if (cancelled || !remoteCfg || !Array.isArray(remoteCfg.tabs) || remoteCfg.tabs.length === 0) {
+      if (cancelled || !remoteCfg || !Array.isArray(remoteCfg.tabs)) {
         return;
       }
       const keep4MSet = new Set(getLastNMonthKeys(getCurrentMonthKey(), 4));
@@ -483,7 +484,7 @@ export default function App() {
           : { ...remoteCfg, tabs: filteredTabs };
 
       setSyncConfig((prev) => {
-        if (prev.tabs.length > 0) return prev;
+        if (syncConfigEditedRef.current) return prev;
         try {
           localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(normalizedRemoteCfg));
         } catch {
@@ -540,10 +541,13 @@ export default function App() {
   }, []);
 
   const handleUpdateSyncConfig = (next: SyncConfig) => {
+    syncConfigEditedRef.current = true;
     setSyncConfig(next);
     localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(next));
     if (isAdmin && adminEmail) {
-      saveAdminSyncConfig(adminEmail, next).catch(() => undefined);
+      saveAdminSyncConfig(adminEmail, next).then((saved) => {
+        if (!saved) setLastSyncMessage('Sync settings could not be saved to the server.');
+      });
     }
   };
 
@@ -555,7 +559,7 @@ export default function App() {
     }
   };
 
-  const handleSummaryUpdated = (nextSummary: RunningMonthSummary) => {
+  const handleSummaryUpdated = (nextSummary: RunningMonthSummary | null) => {
     setSummary(normalizeSummary(nextSummary));
     setDataVersion((v) => v + 1);
   };
@@ -572,6 +576,7 @@ export default function App() {
 
       if (activeTabs.length !== syncConfig.tabs.length) {
         const cleanedConfig: SyncConfig = { ...syncConfig, tabs: activeTabs };
+        syncConfigEditedRef.current = true;
         setSyncConfig(cleanedConfig);
         try {
           localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(cleanedConfig));
@@ -702,6 +707,25 @@ export default function App() {
   }, [summary, recentMonths, selectedMonthScope]);
 
   const effectiveScopeMonthKey = activeSummary.runningMonthKey;
+  const latestAllDataDate = (activeSummary.dailyCubes ?? [])
+    .filter((cube) => cube.fcrCount > 0)
+    .reduce((latest, cube) => (cube.dateIso > latest ? cube.dateIso : latest), '');
+  const latestNfcrDataDate = (activeSummary.dailyCubes ?? [])
+    .filter((cube) => Math.max(cube.nfcrCount, cube.nfcrAllDbFlagged) > 0)
+    .reduce((latest, cube) => (cube.dateIso > latest ? cube.dateIso : latest), '');
+  const summaryHasData =
+    activeSummary.globalCounts.allDb4M > 0 || activeSummary.globalCounts.nfcr4M > 0;
+  const lastDataUpdateLabel = summaryHasData
+    ? new Intl.DateTimeFormat('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: 'Asia/Dhaka',
+      }).format(new Date(activeSummary.lastUpdatedAt))
+    : 'No data';
 
   const availableResolvers = useMemo(() => {
     const set = new Set<string>();
@@ -716,7 +740,7 @@ export default function App() {
 
   const handleIssueUpdated = useCallback(async () => {
     const remote = await fetchServerSummary();
-    if (remote?.summary) {
+    if (remote) {
       const normalized = normalizeSummary(remote.summary);
       setSummary(normalized);
     }
@@ -731,9 +755,10 @@ export default function App() {
         fetchServerSummary(true),
         fetchLiveSyncFromServer(),
       ]);
+      const hasAuthoritativeSummary = Boolean(remote || live);
       const nextSummary = remote?.summary ?? live?.summary ?? null;
       const nextZones = remote?.restrictedZones ?? live?.restrictedZones ?? null;
-      if (nextSummary) {
+      if (hasAuthoritativeSummary) {
         setSummary(normalizeSummary(nextSummary));
       }
       if (Array.isArray(nextZones)) {
@@ -988,6 +1013,14 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-sm font-bold text-[var(--text-sub)]">
                 Latest: {activeSummary.latestDateIso || 'No Data'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-xs font-bold text-[var(--text-muted)]">
+                All: {latestAllDataDate || '—'} · NFCR: {latestNfcrDataDate || '—'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-xs font-bold text-[var(--text-muted)]">
+                Data updated: {lastDataUpdateLabel} (Dhaka)
               </span>
             </div>
           </div>

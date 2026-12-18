@@ -122,6 +122,33 @@ function invalidateSummaryCache(): void {
   summaryCache = null;
 }
 
+async function refreshServerMetaFromStorage(): Promise<void> {
+  if (!storage.loadMeta) return;
+  const persistedMeta = await storage.loadMeta();
+  const persistedVersion = Number(persistedMeta?.version);
+  if (!persistedMeta || !Number.isFinite(persistedVersion) || persistedVersion <= serverMeta.version) return;
+
+  const normalizedAdmins = Array.isArray(persistedMeta.allowedAdmins)
+    ? normalizeSupervisorEmails(persistedMeta.allowedAdmins)
+    : serverMeta.allowedAdmins;
+  serverMeta = {
+    ...serverMeta,
+    ...persistedMeta,
+    version: persistedVersion,
+    lastPublishedAt: Number(persistedMeta.lastPublishedAt ?? serverMeta.lastPublishedAt) || 0,
+    publishedBy: persistedMeta.publishedBy === undefined ? serverMeta.publishedBy : persistedMeta.publishedBy,
+    summary: persistedMeta.summary === undefined ? serverMeta.summary : persistedMeta.summary,
+    restrictedZones: Array.isArray(persistedMeta.restrictedZones)
+      ? persistedMeta.restrictedZones
+      : serverMeta.restrictedZones,
+    allowedAdmins: normalizedAdmins,
+    syncConfig: persistedMeta.syncConfig === undefined ? serverMeta.syncConfig : persistedMeta.syncConfig,
+    lastAutoPruneAt: Number(persistedMeta.lastAutoPruneAt ?? serverMeta.lastAutoPruneAt) || 0,
+  };
+  allowedAdmins = new Set(normalizedAdmins);
+  invalidateSummaryCache();
+}
+
 async function getCachedSummaryState(): Promise<{
   version: number;
   lastPublishedAt: number;
@@ -130,6 +157,7 @@ async function getCachedSummaryState(): Promise<{
   summary: Record<string, unknown> | null;
   restrictedZones: unknown[];
 }> {
+  await refreshServerMetaFromStorage();
   const now = Date.now();
   if (
     summaryCache &&
@@ -849,12 +877,17 @@ app.post('/api/ops/supervisors', async (req, res) => {
 });
 
 app.get('/api/ops/sync-config', async (req, res) => {
-  const adminEmail = await requireAuthorizedSupervisor(req);
-  if (!adminEmail) {
-    res.status(403).json({ error: 'Authorized Admin/Supervisor header required.' });
-    return;
+  try {
+    const adminEmail = await requireAuthorizedSupervisor(req);
+    if (!adminEmail) {
+      res.status(403).json({ error: 'Authorized Admin/Supervisor header required.' });
+      return;
+    }
+    await refreshServerMetaFromStorage();
+    res.json({ ok: true, syncConfig: serverMeta.syncConfig ?? null, version: serverMeta.version, storageEngine: storage.engineName });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load syncConfig' });
   }
-  res.json({ ok: true, syncConfig: serverMeta.syncConfig ?? null, version: serverMeta.version, storageEngine: storage.engineName });
 });
 
 app.post('/api/ops/sync-config', async (req, res) => {
@@ -870,6 +903,7 @@ app.post('/api/ops/sync-config', async (req, res) => {
       return;
     }
     serverMeta.syncConfig = syncConfig as Record<string, unknown>;
+    serverMeta.version = Date.now();
     serverMeta.publishedBy = adminEmail;
     await persistMeta();
     invalidateSummaryCache();
@@ -1766,9 +1800,22 @@ app.post('/api/ops/clear-db', async (req, res) => {
 
     const before = await storage.getCounts();
     await storage.clearAll();
-    if (req.body?.clearLinks && serverMeta.syncConfig && typeof serverMeta.syncConfig === 'object') {
-      (serverMeta.syncConfig as { tabs?: ServerTabConfigItem[] }).tabs = [];
-    }
+    const clearLinks = req.body?.clearLinks === true;
+    const previousSyncConfig =
+      serverMeta.syncConfig && typeof serverMeta.syncConfig === 'object' ? serverMeta.syncConfig : {};
+    serverMeta.syncConfig = {
+      ...previousSyncConfig,
+      autoSyncEnabled: false,
+      ...(clearLinks
+        ? {
+            spreadsheetUrl: '',
+            spreadsheetId: '',
+            spreadsheetTitle: '',
+            masterSheetUrl: '',
+            tabs: [],
+          }
+        : {}),
+    };
     await rebuildAndPersistSummary(adminEmail);
 
     res.json({
@@ -1778,6 +1825,7 @@ app.post('/api/ops/clear-db', async (req, res) => {
       allDbCount: 0,
       nfcrCount: 0,
       summary: null,
+      syncConfig: serverMeta.syncConfig,
     });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Clear database failed' });

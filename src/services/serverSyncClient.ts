@@ -260,7 +260,7 @@ export async function refreshServerSummary(): Promise<{
 }
 
 export async function syncFromServerOnBoot(callbacks: {
-  onSummary: (summary: RunningMonthSummary) => void;
+  onSummary: (summary: RunningMonthSummary | null) => void;
   onRestrictedZones: (zones: RestrictedZone[]) => void;
   onServerSync?: (status: ServerSyncStatus) => void;
   onAsyncSync?: (state: AsyncSyncState) => void;
@@ -270,6 +270,7 @@ export async function syncFromServerOnBoot(callbacks: {
   let remoteSummary = live?.summary ?? null;
   let remoteZones = live?.restrictedZones ?? null;
   let restrictedZonesCount = live?.restrictedZonesCount ?? 0;
+  let summaryLoaded = Boolean(live);
 
   if (live?.serverSync && callbacks.onServerSync) callbacks.onServerSync(live.serverSync);
   if (live?.asyncSync && callbacks.onAsyncSync) callbacks.onAsyncSync(live.asyncSync);
@@ -279,11 +280,14 @@ export async function syncFromServerOnBoot(callbacks: {
     if (!meta || meta.version <= 0) return;
     restrictedZonesCount = meta.restrictedZonesCount;
     const remote = await fetchServerSummary();
-    remoteSummary = remote?.summary ?? null;
-    remoteZones = remote?.restrictedZones ?? null;
+    if (remote) {
+      remoteSummary = remote.summary;
+      remoteZones = remote.restrictedZones;
+      summaryLoaded = true;
+    }
   }
 
-  if (remoteSummary) {
+  if (summaryLoaded) {
     callbacks.onSummary(remoteSummary);
   }
   if (Array.isArray(remoteZones) && (remoteZones.length > 0 || restrictedZonesCount === 0)) {
