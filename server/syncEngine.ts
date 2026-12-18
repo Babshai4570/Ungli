@@ -507,6 +507,7 @@ export async function runSequentialSyncJob(params: {
   const { storage, serverMeta, persistMeta, onSummaryMutated, options } = params;
   const t0 = Date.now();
   const ephemeralOAuthToken = options.accessToken ? String(options.accessToken).trim() : '';
+  let anyRowsSynced = false;
 
   try {
     const syncCfg = serverMeta.syncConfig as {
@@ -594,7 +595,6 @@ export async function runSequentialSyncJob(params: {
     asyncSyncState.botEmail = botEmail;
     asyncSyncState.permissionDeniedSheets = [];
 
-    let anyRowsSynced = false;
     let needsSharing = false;
     let skippedByHashCount = 0;
     const permissionDeniedMap = new Map<string, { spreadsheetId: string; title: string }>();
@@ -943,13 +943,20 @@ export async function runSequentialSyncJob(params: {
       return pendingTabs.shift();
     };
 
+    let workerFailed = false;
+    let workerError: unknown;
     const runWorker = async () => {
-      while (true) {
+      while (!workerFailed) {
         const nextTab = pickNextTab();
         if (!nextTab) break;
         activeDbs.add(nextTab.database);
         try {
           await processSingleTab(nextTab);
+        } catch (err) {
+          if (!workerFailed) {
+            workerFailed = true;
+            workerError = err;
+          }
         } finally {
           activeDbs.delete(nextTab.database);
         }
@@ -958,6 +965,7 @@ export async function runSequentialSyncJob(params: {
 
     const workerCount = Math.min(MAX_TAB_CONCURRENCY, targetTabs.length);
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    if (workerFailed) throw workerError;
 
     // 4-Month Rolling Auto-Prune ONLY once every 24h (never on every 30s Tail-Sync)
     const now = Date.now();
@@ -965,6 +973,7 @@ export async function runSequentialSyncJob(params: {
     if (now - (serverMeta.lastAutoPruneAt || 0) >= AUTO_PRUNE_INTERVAL_MS && keep4M.length > 0) {
       prunedRows = await storage.pruneMonths(keep4M);
       serverMeta.lastAutoPruneAt = now;
+      if (prunedRows > 0) anyRowsSynced = true;
     }
 
     const preSummaryCounts = (serverMeta.summary as { globalCounts?: { allDb4M?: number; nfcr4M?: number } } | null)?.globalCounts;
@@ -1011,9 +1020,24 @@ export async function runSequentialSyncJob(params: {
       asyncSyncState.lastMessage = `Synced ${asyncSyncState.syncedRows.toLocaleString()} real row(s) across ${asyncSyncState.tabsCompleted}/${targetTabs.length} tab(s)${skipNote} · DB: ${finalCounts.allCount.toLocaleString()} All / ${finalCounts.nfcrCount.toLocaleString()} NFCR.`;
     }
   } catch (err) {
+    const originalError = err instanceof Error ? err.message : 'Sync failed';
+    let errorMessage = originalError;
+    if (anyRowsSynced) {
+      try {
+        serverMeta.summary = await storage.buildRunningMonthSummary(Date.now() - t0);
+        serverMeta.version = Date.now();
+        serverMeta.lastPublishedAt = serverMeta.version;
+        serverMeta.publishedBy = options.triggeredBy;
+        await persistMeta();
+        onSummaryMutated?.();
+      } catch (summaryErr) {
+        const summaryMessage = summaryErr instanceof Error ? summaryErr.message : 'Unknown summary rebuild error';
+        errorMessage = `${originalError}; summary refresh also failed: ${summaryMessage}`;
+      }
+    }
     asyncSyncState.state = 'error';
     asyncSyncState.phase = 'Sync failed';
-    asyncSyncState.error = err instanceof Error ? err.message : 'Sync failed';
+    asyncSyncState.error = errorMessage;
     asyncSyncState.lastMessage = asyncSyncState.error;
   } finally {
     asyncSyncState.isRunning = false;
