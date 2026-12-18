@@ -67,7 +67,7 @@ interface GovernanceConsoleProps {
   lastSyncMessage: string | null;
   onTriggerSync: (forceFull?: boolean) => Promise<void>;
   onSyncStateStarted?: (st: AsyncSyncState, msg?: string) => void;
-  onSummaryUpdated: (s: RunningMonthSummary) => void;
+  onSummaryUpdated: (s: RunningMonthSummary | null) => void;
   adminEmail: string | null;
 }
 
@@ -100,10 +100,8 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
   const [discoveryNotice, setDiscoveryNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
-    if (syncConfig.masterSheetUrl && !masterSheetUrl) {
-      setMasterSheetUrl(syncConfig.masterSheetUrl);
-    }
-  }, [syncConfig.masterSheetUrl, masterSheetUrl]);
+    setMasterSheetUrl(syncConfig.masterSheetUrl ?? '');
+  }, [syncConfig.masterSheetUrl]);
 
   // Month-Wise 2-Sheet Pair Builder State (4-Month Rolling Window: Running + 3 Previous Months)
   const currentMonth = getCurrentMonthKey();
@@ -231,9 +229,7 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
       if (res.syncConfig) {
         onUpdateSyncConfig(res.syncConfig);
       }
-      if (res.summary) {
-        onSummaryUpdated(res.summary);
-      }
+      onSummaryUpdated(res.summary ?? null);
 
       const count = res.discoveredTabs.length;
       const deniedIds = res.deniedSpreadsheetIds ?? [];
@@ -282,8 +278,8 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
       if (res?.asyncSync?.isRunning && onSyncStateStarted) {
         onSyncStateStarted(res.asyncSync, 'Server Tail-Sync started cleanly...');
       }
-      if (res?.summary) {
-        onSummaryUpdated(res.summary);
+      if (res?.ok) {
+        onSummaryUpdated(res.summary ?? null);
       }
     } finally {
       setTestingServerSync(false);
@@ -294,6 +290,7 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
     if (removedTabs.length === 0) return;
     const activeAdmin = adminEmail || PRIMARY_ADMIN_EMAIL;
     let latestSummary: RunningMonthSummary | null = null;
+    let summaryUpdated = false;
     let totalServerDel = 0;
 
     for (const removedTab of removedTabs) {
@@ -306,11 +303,14 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
         sourceTabKey,
         syncConfig: nextConfig,
       });
-      if (res.summary) latestSummary = res.summary;
+      if (res.ok) {
+        latestSummary = res.summary ?? null;
+        summaryUpdated = true;
+      }
       totalServerDel += res.deletedCount ?? 0;
     }
 
-    if (latestSummary) {
+    if (summaryUpdated) {
       onSummaryUpdated(latestSummary);
     }
 
@@ -678,7 +678,7 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
         setBackupStatus(res.error || 'JSON backup import failed');
         return;
       }
-      if (res.summary) onSummaryUpdated(res.summary);
+      onSummaryUpdated(res.summary ?? null);
       setBackupStatus('JSON backup imported into PostgreSQL and summary rebuilt.');
     } catch (err) {
       setBackupStatus(err instanceof Error ? err.message : 'JSON import failed');
@@ -703,7 +703,7 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
         setBackupStatus(res.error || 'CSV import failed');
         return;
       }
-      if (res.summary) onSummaryUpdated(res.summary);
+      onSummaryUpdated(res.summary ?? null);
       setBackupStatus(
         `Imported ${(res.importedRows ?? 0).toLocaleString()} rows into ${
           csvDbKind === 'all' ? 'All Database' : 'NFCR Database'
@@ -728,7 +728,7 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
         if (!res.ok) {
           setBackupStatus(res.error || `Failed to delete ${mk}`);
         } else {
-          if (res.summary) onSummaryUpdated(res.summary);
+          onSummaryUpdated(res.summary ?? null);
           const remainingTabs = syncConfig.tabs.filter((t) => t.monthKey !== mk);
           if (remainingTabs.length !== syncConfig.tabs.length) {
             onUpdateSyncConfig({ ...syncConfig, tabs: remainingTabs });
@@ -749,6 +749,7 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
                 spreadsheetUrl: '',
                 spreadsheetId: '',
                 spreadsheetTitle: '',
+                masterSheetUrl: '',
                 tabs: [],
               }
             : {}),
@@ -758,7 +759,7 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
         if (!res.ok) {
           setBackupStatus(res.error || 'Database clear failed');
         } else {
-          if (res.summary) onSummaryUpdated(res.summary);
+          onSummaryUpdated(res.summary ?? null);
           if (alsoClearLinks) {
             setCleanupNotice('Sheet links and all PostgreSQL rows truncated.');
           }
@@ -785,7 +786,7 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
       keepMonths: quickMonths,
       syncConfig: nextConfig,
     });
-    if (res.summary) onSummaryUpdated(res.summary);
+    if (res.ok) onSummaryUpdated(res.summary ?? null);
     setCleanupNotice(
       `Pruned ${outOfWindow.length} out-of-window tab(s) & ${(res.deletedCount ?? 0).toLocaleString()} PostgreSQL row(s) older than 4 months.`
     );
@@ -1008,6 +1009,18 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
           >
             <Compass className={`h-4 w-4 ${discoveringMaster ? 'animate-spin' : ''}`} />
             {discoveringMaster ? 'Discovering Links...' : 'Discover Months'}
+          </button>
+          <button
+            type="button"
+            disabled={discoveringMaster || isSyncing || wipingDb || (!masterSheetUrl && !syncConfig.masterSheetUrl)}
+            onClick={() => {
+              setMasterSheetUrl('');
+              setDiscoveryNotice(null);
+              onUpdateSyncConfig({ ...syncConfig, masterSheetUrl: '' });
+            }}
+            className="whitespace-nowrap inline-flex shrink-0 items-center justify-center rounded-md border border-[var(--border-main)] px-3 py-2 text-sm font-bold text-[var(--text-sub)] hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+          >
+            Remove Master URL
           </button>
         </div>
 
@@ -1856,7 +1869,9 @@ export const GovernanceConsole: React.FC<GovernanceConsoleProps> = ({
                 ? `This permanently deletes all All Database and NFCR records for ${formatMonthLabel(
                     confirmModal.monthKey
                   )} (${confirmModal.monthKey}) from Supabase PostgreSQL and removes its tab sync checkpoint.`
-                : 'This truncates all rows in all_fcr_logs, nfcr_logs, and sync_tab_state in PostgreSQL and pauses Auto-Sync until you trigger sync again.'}
+                : confirmModal.type === 'clear-all'
+                  ? 'This permanently clears all database rows and sync checkpoints, removes the master and child sheet links, and pauses Auto-Sync.'
+                  : 'This permanently clears all database rows and sync checkpoints, preserves sheet links, and pauses Auto-Sync until you trigger sync again.'}
             </p>
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
