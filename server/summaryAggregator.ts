@@ -88,7 +88,17 @@ export function buildPeriodSummaryFromCubes(
   >();
   const hubMap = new Map<
     string,
-    { division: string; inbound: number; total: number; solved: number; pending: number; slaMet: number; complains: Map<string, number> }
+    {
+      division: string;
+      zone: string;
+      inbound: number;
+      nfcrAllDbFlagged: number;
+      total: number;
+      solved: number;
+      pending: number;
+      slaMet: number;
+      complains: Map<string, number>;
+    }
   >();
   const shiftMap: Record<'Morning' | 'Evening' | 'Night' | 'Other', { total: number; general: number; complains: number; nfcr: number }> = {
     Morning: { total: 0, general: 0, complains: 0, nfcr: 0 },
@@ -103,10 +113,10 @@ export function buildPeriodSummaryFromCubes(
   for (const c of filtered) {
     totalFcrRows += c.fcrCount;
     nfcrAllDbFlagged += c.nfcrAllDbFlagged;
-    const effectiveNfcr = c.nfcrCount || c.nfcrAllDbFlagged;
+    const effectiveNfcr = Math.max(c.nfcrCount, c.nfcrAllDbFlagged);
     nfcrTotal += effectiveNfcr;
     nfcrSolved += c.nfcrSolved;
-    nfcrPending += c.nfcrCount ? c.nfcrPending : c.nfcrAllDbFlagged;
+    nfcrPending += c.nfcrPending + Math.max(0, c.nfcrAllDbFlagged - c.nfcrCount);
     nfcrInProgress += c.nfcrInProgress ?? 0;
     nfcrHold += c.nfcrHold ?? 0;
     nfcrFollowUp += c.nfcrFollowUp ?? 0;
@@ -199,11 +209,27 @@ export function buildPeriodSummaryFromCubes(
     for (const [hbName, src] of Object.entries(c.hubs)) {
       let hb = hubMap.get(hbName);
       if (!hb) {
-        hb = { division: src.division || '—', inbound: 0, total: 0, solved: 0, pending: 0, slaMet: 0, complains: new Map() };
+        hb = {
+          division: src.division || '—',
+          zone: src.zone || '—',
+          inbound: 0,
+          nfcrAllDbFlagged: 0,
+          total: 0,
+          solved: 0,
+          pending: 0,
+          slaMet: 0,
+          complains: new Map(),
+        };
         hubMap.set(hbName, hb);
       }
       if (hb.division === '—' && src.division && src.division !== '—') hb.division = src.division;
+      if (src.zone && src.zone !== '—') {
+        const zones = new Set((hb.zone === '—' ? [] : hb.zone.split(', ')).filter(Boolean));
+        src.zone.split(',').map((zone) => zone.trim()).filter(Boolean).forEach((zone) => zones.add(zone));
+        hb.zone = Array.from(zones).join(', ');
+      }
       hb.inbound += src.inbound;
+      hb.nfcrAllDbFlagged += src.nfcrAllDbFlagged ?? 0;
       hb.total += src.total;
       hb.solved += src.solved;
       hb.pending += src.pending;
@@ -211,7 +237,7 @@ export function buildPeriodSummaryFromCubes(
       for (const [cp, cnt] of Object.entries(src.complains)) hb.complains.set(cp, (hb.complains.get(cp) ?? 0) + cnt);
     }
 
-    const dayNfcr = c.nfcrCount || c.nfcrAllDbFlagged;
+    const dayNfcr = Math.max(c.nfcrCount, c.nfcrAllDbFlagged);
     const dayFcr = c.fcrCount;
     const dayCombined = dayFcr + dayNfcr;
     dates.push({
@@ -223,7 +249,7 @@ export function buildPeriodSummaryFromCubes(
       nfcrCount: dayNfcr,
       nfcrRate: dayCombined > 0 ? Number(((dayNfcr / dayCombined) * 100).toFixed(1)) : 0,
       nfcrSolved: c.nfcrSolved,
-      nfcrPending: c.nfcrCount ? c.nfcrPending : c.nfcrAllDbFlagged,
+      nfcrPending: c.nfcrPending + Math.max(0, c.nfcrAllDbFlagged - c.nfcrCount),
       nfcrHold: c.nfcrHold ?? 0,
       slaRate: dayNfcr > 0 ? Number(((c.slaMetCount / dayNfcr) * 100).toFixed(1)) : dayCombined > 0 ? 100 : 0,
       morningCalls: c.shifts.Morning.total,
@@ -325,7 +351,7 @@ export function buildPeriodSummaryFromCubes(
       }))
       .sort((a, b) => b.assigned - a.assigned),
     hubs: Array.from(hubMap.entries())
-      .filter(([, v]) => v.total > 0)
+      .filter(([, v]) => Math.max(v.total, v.nfcrAllDbFlagged) > 0)
       .map(([hub, v]) => {
         let topComplainType = '—';
         let maxC = 0;
@@ -335,15 +361,17 @@ export function buildPeriodSummaryFromCubes(
             topComplainType = k;
           }
         }
+        const totalNfcr = Math.max(v.total, v.nfcrAllDbFlagged);
         return {
           hub,
           division: v.division,
+          zone: v.zone,
           inboundCalls: v.inbound,
-          totalNfcr: v.total,
+          totalNfcr,
           solved: v.solved,
-          pending: v.pending,
-          solvedRate: v.total > 0 ? Number(((v.solved / v.total) * 100).toFixed(1)) : 0,
-          slaRate: v.total > 0 ? Number(((v.slaMet / v.total) * 100).toFixed(1)) : 100,
+          pending: v.pending + Math.max(0, v.nfcrAllDbFlagged - v.total),
+          solvedRate: totalNfcr > 0 ? Number(((v.solved / totalNfcr) * 100).toFixed(1)) : 0,
+          slaRate: totalNfcr > 0 ? Number(((v.slaMet / totalNfcr) * 100).toFixed(1)) : 100,
           topComplainType,
         };
       })
@@ -407,9 +435,9 @@ export function buildSingleMonthSnapshot(params: {
   const weeklyTrend = wk.days.map((d) => {
     const c = cubeByDate.get(d.dateIso);
     const fcr = c?.fcrCount ?? 0;
-    const effNfcr = c?.nfcrCount ?? 0;
+    const effNfcr = c ? Math.max(c.nfcrCount, c.nfcrAllDbFlagged) : 0;
     const total = fcr + effNfcr;
-    const slaRate = c && c.nfcrCount > 0 ? Number(((c.slaMetCount / c.nfcrCount) * 100).toFixed(1)) : total > 0 ? 100 : 0;
+    const slaRate = c && effNfcr > 0 ? Number(((c.slaMetCount / effNfcr) * 100).toFixed(1)) : total > 0 ? 100 : 0;
     return {
       dateIso: d.dateIso,
       dayName: d.dayName,
@@ -419,7 +447,7 @@ export function buildSingleMonthSnapshot(params: {
       fcrPct: total > 0 ? Number(((fcr / total) * 100).toFixed(1)) : 0,
       nfcrPct: total > 0 ? Number(((effNfcr / total) * 100).toFixed(1)) : 0,
       inMonth: d.inMonth,
-      nfcrPending: c?.nfcrPending ?? 0,
+      nfcrPending: c ? c.nfcrPending + Math.max(0, c.nfcrAllDbFlagged - c.nfcrCount) : 0,
       nfcrHold: c?.nfcrHold ?? 0,
       slaRate,
     };

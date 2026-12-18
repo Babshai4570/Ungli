@@ -347,6 +347,7 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
           (h) =>
             h.hub.toLowerCase().includes(qLower) ||
             h.division.toLowerCase().includes(qLower) ||
+            (h.zone ?? '').toLowerCase().includes(qLower) ||
             h.topComplainType.toLowerCase().includes(qLower)
         )
       : base.slice();
@@ -359,6 +360,8 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
           return a.hub.localeCompare(b.hub) * mul;
         case 'division':
           return a.division.localeCompare(b.division) * mul;
+        case 'zone':
+          return (a.zone ?? '').localeCompare(b.zone ?? '') * mul;
         case 'totalNfcr':
           return (a.totalNfcr - b.totalNfcr) * mul;
         case 'solved':
@@ -390,7 +393,7 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
     },
     hub_ops: {
       title: 'Hub Operations',
-      subtitle: 'Hub & Division complaint load, resolution progress, and SLA compliance',
+      subtitle: 'Hub, Division, and Zone/Sector complaint load, resolution progress, and SLA compliance',
     },
     shift_reports: {
       title: 'Shift Reports',
@@ -446,12 +449,13 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
     } else if (kind === 'hub_ops') {
       downloadCsv(
         `${prefix}.csv`,
-        ['Hub', 'Division', 'Total NFCR', 'Solved', 'Pending', 'Solved %', '3-Day SLA %', 'Top Complain Type'],
+        ['Hub', 'Division', 'Zone / Sector', 'Total NFCR', 'Solved', 'Pending', 'Solved %', '3-Day SLA %', 'Top Complain Type'],
         sortedHubs.map((r) => {
           const solvedPct = r.solvedRate ?? (r.totalNfcr > 0 ? Number(((r.solved / r.totalNfcr) * 100).toFixed(1)) : 0);
           return [
             r.hub,
             r.division,
+            r.zone ?? '—',
             r.totalNfcr,
             r.solved,
             r.pending,
@@ -517,11 +521,11 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
         );
       }
     } else if (kind === 'hub_ops') {
-      lines.push('Hub (Division) | Total NFCR | Solved | Pending | Solved% | 3-Day SLA% | Top Complain');
+      lines.push('Hub | Division | Zone/Sector | Total NFCR | Solved | Pending | Solved% | 3-Day SLA% | Top Complain');
       for (const r of sortedHubs.slice(0, 30)) {
         const solvedPct = r.solvedRate ?? (r.totalNfcr > 0 ? Number(((r.solved / r.totalNfcr) * 100).toFixed(1)) : 0);
         lines.push(
-          `${r.hub} (${r.division}) | ${r.totalNfcr} | ${r.solved} | ${r.pending} | ${solvedPct}% | ${r.slaRate}% | ${r.topComplainType}`
+          `${r.hub} | ${r.division} | ${r.zone || '—'} | ${r.totalNfcr} | ${r.solved} | ${r.pending} | ${solvedPct}% | ${r.slaRate}% | ${r.topComplainType}`
         );
       }
     } else {
@@ -744,7 +748,7 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
             <h2 className="text-lg font-extrabold tracking-tight text-[var(--text-main)]">
               {kind === 'ib_ops' && `Inbound Agent Productivity Matrix (${sortedIbAgents.length})`}
               {kind === 'ir_ops' && `Issue Resolver Performance & SLA Matrix (${sortedIrResolvers.length})`}
-              {kind === 'hub_ops' && `Hub & Division Escalation Matrix (${sortedHubs.length})`}
+              {kind === 'hub_ops' && `Hub, Division & Zone/Sector Escalation Matrix (${sortedHubs.length})`}
               {kind === 'shift_reports' && 'Shift-Wise Breakdown (Morning / Evening / Night)'}
             </h2>
           </div>
@@ -1242,6 +1246,11 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
                       Division {renderSortIcon('division')}
                     </button>
                   </th>
+                  <th className="px-4 py-2.5">
+                    <button type="button" onClick={() => toggleSort('zone')} className="inline-flex items-center gap-1 hover:text-[var(--text-main)]">
+                      Zone / Sector {renderSortIcon('zone')}
+                    </button>
+                  </th>
                   <th className="px-4 py-2.5 text-right">
                     <button type="button" onClick={() => toggleSort('totalNfcr')} className="inline-flex items-center justify-end gap-1 hover:text-[var(--text-main)]">
                       Total NFCR {renderSortIcon('totalNfcr')}
@@ -1273,7 +1282,7 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
               <tbody className="divide-y divide-[var(--border-main)] font-bold">
                 {sortedHubs.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-10 text-center text-[var(--text-muted)]">
+                    <td colSpan={9} className="px-4 py-10 text-center text-[var(--text-muted)]">
                       No Hub NFCR operations records for {active.label}.
                     </td>
                   </tr>
@@ -1281,9 +1290,10 @@ export const OperationalReportsView: React.FC<OperationalReportsViewProps> = ({
                   sortedHubs.map((h) => {
                     const solvedPct = h.solvedRate ?? (h.totalNfcr > 0 ? Number(((h.solved / h.totalNfcr) * 100).toFixed(1)) : 0);
                     return (
-                      <tr key={h.hub} className="hover:bg-[var(--bg-subtle)]/60">
+                      <tr key={`${h.hub}-${h.division}-${h.zone ?? ''}`} className="hover:bg-[var(--bg-subtle)]/60">
                         <td className="px-4 py-3 font-extrabold text-[var(--text-main)]">{h.hub}</td>
                         <td className="px-4 py-3 font-semibold text-[var(--text-sub)]">{h.division}</td>
+                        <td className="px-4 py-3 font-semibold text-[var(--text-sub)]">{h.zone || '—'}</td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-amber-700 dark:text-amber-300 font-extrabold">
                           {h.totalNfcr.toLocaleString()}
                         </td>

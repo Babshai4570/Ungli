@@ -84,7 +84,8 @@ app.use('/api', (req, res, next) => {
 
 const PORT = Number(process.env.PORT) || 3000;
 const PRIMARY_ADMIN = 'afjal.steadfast@gmail.com';
-const PRIMARY_ADMINS = new Set<string>(['afjal.steadfast@gmail.com', 'skhmafjal@gmail.com']);
+const PRIMARY_ADMINS = new Set<string>([PRIMARY_ADMIN]);
+const REVOKED_ADMIN_EMAILS = new Set<string>(['skhmafjal@gmail.com']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 let allowedAdmins = new Set<string>(PRIMARY_ADMINS);
 
@@ -248,7 +249,8 @@ function loadMetaFromDisk() {
       syncConfig: (parsed.syncConfig as Record<string, unknown> | null) ?? null,
       lastAutoPruneAt: Number(parsed.lastAutoPruneAt) || 0,
     };
-    allowedAdmins = new Set([PRIMARY_ADMIN, ...serverMeta.allowedAdmins.map((e) => e.toLowerCase())]);
+    serverMeta.allowedAdmins = normalizeSupervisorEmails(serverMeta.allowedAdmins);
+    allowedAdmins = new Set(serverMeta.allowedAdmins);
   } catch {
     // Ignore stale meta
   }
@@ -266,16 +268,13 @@ async function loadMetaFromStorage() {
           publishedBy: remoteMeta.publishedBy ?? null,
           summary: remoteMeta.summary ?? null,
           restrictedZones: Array.isArray(remoteMeta.restrictedZones) ? remoteMeta.restrictedZones : [],
-          allowedAdmins: Array.isArray(remoteMeta.allowedAdmins) ? remoteMeta.allowedAdmins : [PRIMARY_ADMIN],
+          allowedAdmins: normalizeSupervisorEmails(
+            Array.isArray(remoteMeta.allowedAdmins) ? remoteMeta.allowedAdmins : []
+          ),
           syncConfig: remoteMeta.syncConfig ?? null,
           lastAutoPruneAt: Number(remoteMeta.lastAutoPruneAt) || 0,
         };
-        allowedAdmins = new Set([
-          PRIMARY_ADMIN,
-          ...serverMeta.allowedAdmins
-            .map((e) => String(e).trim().toLowerCase())
-            .filter((e) => EMAIL_RE.test(e)),
-        ]);
+        allowedAdmins = new Set(serverMeta.allowedAdmins);
       }
     } catch (err) {
       console.warn('Could not load ops_meta from storage:', err instanceof Error ? err.message : err);
@@ -314,7 +313,7 @@ function normalizeSupervisorEmails(input: unknown[]): string[] {
   const set = new Set<string>(PRIMARY_ADMINS);
   for (const item of input) {
     const clean = sanitizePgText(String(item ?? '').trim().toLowerCase()).slice(0, 160);
-    if (clean && EMAIL_RE.test(clean)) {
+    if (clean && EMAIL_RE.test(clean) && !REVOKED_ADMIN_EMAILS.has(clean)) {
       set.add(clean);
     }
     if (set.size >= 100) break;

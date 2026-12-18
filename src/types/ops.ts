@@ -174,6 +174,7 @@ export interface IrResolverRow {
 export interface HubOpsRow {
   hub: string;
   division: string;
+  zone?: string;
   inboundCalls: number;
   totalNfcr: number;
   solved: number;
@@ -292,7 +293,9 @@ export interface DailyMetricCube {
     string,
     {
       division: string;
+      zone?: string;
       inbound: number;
+      nfcrAllDbFlagged?: number;
       total: number;
       solved: number;
       pending: number;

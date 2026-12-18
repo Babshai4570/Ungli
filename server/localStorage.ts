@@ -387,10 +387,21 @@ async function buildMonthPayloadFromIterators(params: {
     const hbName = r.hubName || 'Unassigned';
     let hb = c.hubs[hbName];
     if (!hb) {
-      hb = { division: '—', inbound: 0, total: 0, solved: 0, pending: 0, slaMet: 0, complains: {} };
+      hb = {
+        division: '—',
+        zone: '—',
+        inbound: 0,
+        nfcrAllDbFlagged: 0,
+        total: 0,
+        solved: 0,
+        pending: 0,
+        slaMet: 0,
+        complains: {},
+      };
       c.hubs[hbName] = hb;
     }
     if (isFcr) hb.inbound++;
+    else hb.nfcrAllDbFlagged = (hb.nfcrAllDbFlagged ?? 0) + 1;
   }
 
   const nowMs = Date.now();
@@ -554,10 +565,25 @@ async function buildMonthPayloadFromIterators(params: {
     const hbName = n.hubName || 'Unassigned';
     let hb = c.hubs[hbName];
     if (!hb) {
-      hb = { division: n.division || '—', inbound: 0, total: 0, solved: 0, pending: 0, slaMet: 0, complains: {} };
+      hb = {
+        division: n.division || '—',
+        zone: n.zone || '—',
+        inbound: 0,
+        nfcrAllDbFlagged: 0,
+        total: 0,
+        solved: 0,
+        pending: 0,
+        slaMet: 0,
+        complains: {},
+      };
       c.hubs[hbName] = hb;
     }
     if (hb.division === '—' && n.division && n.division !== '—') hb.division = n.division;
+    if (n.zone && n.zone !== '—') {
+      const zones = new Set((hb.zone === '—' ? [] : String(hb.zone ?? '').split(', ')).filter(Boolean));
+      zones.add(n.zone);
+      hb.zone = Array.from(zones).join(', ');
+    }
     hb.total++;
     if (solved) hb.solved++;
     else hb.pending++;

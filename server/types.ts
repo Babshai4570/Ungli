@@ -266,7 +266,9 @@ export interface ServerCube {
     string,
     {
       division: string;
+      zone?: string;
       inbound: number;
+      nfcrAllDbFlagged?: number;
       total: number;
       solved: number;
       pending: number;
