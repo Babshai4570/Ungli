@@ -1871,9 +1871,10 @@ export async function createPostgresStorage(databaseUrl: string): Promise<Record
           [runningMonthKey]
         ),
         pool.query(
-          `SELECT log_date, hub_name, COUNT(*)::int AS cnt
+          `SELECT log_date, hub_name,
+                  COUNT(*) FILTER (WHERE NOT nfcr_escalated)::int AS cnt,
+                  COUNT(*) FILTER (WHERE nfcr_escalated)::int AS nfcr_flagged
            FROM all_fcr_logs WHERE month_key = $1 AND log_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND log_date LIKE ($1 || '-%')
-             AND NOT nfcr_escalated
            GROUP BY log_date, hub_name`,
           [runningMonthKey]
         ),
@@ -1976,7 +1977,9 @@ export async function createPostgresStorage(databaseUrl: string): Promise<Record
           [runningMonthKey, slaCutoffMs, atRiskCutoffMs]
         ),
         pool.query(
-          `SELECT n.log_date, n.hub_name, MAX(NULLIF(n.division, '—')) AS division, n.complain_type,
+          `SELECT n.log_date, n.hub_name, MAX(NULLIF(n.division, '—')) AS division,
+                  COALESCE(STRING_AGG(DISTINCT NULLIF(TRIM(n.zone), ''), ', ' ORDER BY NULLIF(TRIM(n.zone), '')), '') AS zones,
+                  n.complain_type,
                   COUNT(*)::int AS cnt,
                   SUM(CASE WHEN ${solvedExprSql} THEN 1 ELSE 0 END)::int AS solved_cnt,
                   SUM(${slaWithin72hSql})::int AS sla_met_cnt
@@ -2175,10 +2178,21 @@ export async function createPostgresStorage(databaseUrl: string): Promise<Record
         const hbName = String(r.hub_name || 'Unassigned');
         let hb = c.hubs[hbName];
         if (!hb) {
-          hb = { division: '—', inbound: 0, total: 0, solved: 0, pending: 0, slaMet: 0, complains: {} };
+          hb = {
+            division: '—',
+            zone: '—',
+            inbound: 0,
+            nfcrAllDbFlagged: 0,
+            total: 0,
+            solved: 0,
+            pending: 0,
+            slaMet: 0,
+            complains: {},
+          };
           c.hubs[hbName] = hb;
         }
         hb.inbound += Number(r.cnt ?? 0);
+        hb.nfcrAllDbFlagged = (hb.nfcrAllDbFlagged ?? 0) + Number(r.nfcr_flagged ?? 0);
       }
 
       for (const r of nfcrDateRes.rows) {
@@ -2355,13 +2369,32 @@ export async function createPostgresStorage(databaseUrl: string): Promise<Record
         const cnt = Number(r.cnt ?? 0);
         const solved = Number(r.solved_cnt ?? 0);
         const div = r.division ? String(r.division) : '—';
+        const zones = String(r.zones ?? '')
+          .split(',')
+          .map((zone) => zone.trim())
+          .filter(Boolean);
         c.complainTypes[comp] = (c.complainTypes[comp] ?? 0) + cnt;
         let hb = c.hubs[hbName];
         if (!hb) {
-          hb = { division: div, inbound: 0, total: 0, solved: 0, pending: 0, slaMet: 0, complains: {} };
+          hb = {
+            division: div,
+            zone: zones.join(', ') || '—',
+            inbound: 0,
+            nfcrAllDbFlagged: 0,
+            total: 0,
+            solved: 0,
+            pending: 0,
+            slaMet: 0,
+            complains: {},
+          };
           c.hubs[hbName] = hb;
         }
         if (hb.division === '—' && div !== '—') hb.division = div;
+        if (zones.length > 0) {
+          const knownZones = new Set((hb.zone === '—' ? [] : String(hb.zone ?? '').split(', ')).filter(Boolean));
+          zones.forEach((zone) => knownZones.add(zone));
+          hb.zone = Array.from(knownZones).join(', ');
+        }
         hb.total += cnt;
         hb.solved += solved;
         hb.pending += Math.max(0, cnt - solved);

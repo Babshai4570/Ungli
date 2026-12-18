@@ -15,7 +15,9 @@ import { classifySheetTab } from '../utils/headerMapper';
 import { getCurrentMonthKey } from '../utils/datePeriod';
 
 export const PRIMARY_ADMIN_EMAIL = 'afjal.steadfast@gmail.com';
-export const PRIMARY_ADMIN_EMAILS = new Set<string>(['afjal.steadfast@gmail.com', 'skhmafjal@gmail.com']);
+export const PRIMARY_ADMIN_EMAILS = new Set<string>([PRIMARY_ADMIN_EMAIL]);
+const REVOKED_ADMIN_EMAILS = new Set<string>(['skhmafjal@gmail.com']);
+const isRevokedAdminEmail = (email: string): boolean => REVOKED_ADMIN_EMAILS.has(email.trim().toLowerCase());
 export function isPrimaryAdminEmail(email?: string | null): boolean {
   return PRIMARY_ADMIN_EMAILS.has((email ?? '').trim().toLowerCase());
 }
@@ -57,6 +59,10 @@ export function getEffectiveGisClientId(): string {
 export function getSessionAdminEmail(): string | null {
   try {
     const email = sessionStorage.getItem(SESSION_ADMIN_KEY)?.trim().toLowerCase() ?? '';
+    if (email && isRevokedAdminEmail(email)) {
+      sessionStorage.removeItem(SESSION_ADMIN_KEY);
+      return null;
+    }
     if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return email;
     return null;
   } catch {
@@ -81,7 +87,7 @@ export function getSupervisorList(): string[] {
     const set = new Set<string>(PRIMARY_ADMIN_EMAILS);
     for (const email of parsed) {
       const clean = String(email).trim().toLowerCase();
-      if (clean && clean.includes('@')) set.add(clean);
+      if (clean && clean.includes('@') && !isRevokedAdminEmail(clean)) set.add(clean);
     }
     return Array.from(set);
   } catch {
@@ -93,7 +99,7 @@ export function saveSupervisorList(emails: string[]): string[] {
   const set = new Set<string>(PRIMARY_ADMIN_EMAILS);
   for (const e of emails) {
     const clean = e.trim().toLowerCase();
-    if (clean && clean.includes('@')) set.add(clean);
+    if (clean && clean.includes('@') && !isRevokedAdminEmail(clean)) set.add(clean);
   }
   const list = Array.from(set);
   localStorage.setItem(SUPERVISORS_KEY, JSON.stringify(list));
@@ -102,7 +108,7 @@ export function saveSupervisorList(emails: string[]): string[] {
 
 export function isAuthorizedEmail(email: string): boolean {
   const clean = email.trim().toLowerCase();
-  return getSupervisorList().includes(clean);
+  return !isRevokedAdminEmail(clean) && getSupervisorList().includes(clean);
 }
 
 export async function verifyAdminWithServer(email: string): Promise<{
@@ -113,6 +119,15 @@ export async function verifyAdminWithServer(email: string): Promise<{
   source: 'server' | 'local-fallback';
 }> {
   const clean = email.trim().toLowerCase();
+  if (isRevokedAdminEmail(clean)) {
+    return {
+      authorized: false,
+      isPrimaryAdmin: false,
+      role: null,
+      supervisors: getSupervisorList(),
+      source: 'local-fallback',
+    };
+  }
   if (!clean || !clean.includes('@')) {
     return {
       authorized: false,
