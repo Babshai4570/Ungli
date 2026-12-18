@@ -269,6 +269,7 @@ export const OmniaAiView: React.FC<OmniaAiViewProps> = ({
           <input
             type="text"
             value={question}
+            maxLength={2000}
             onChange={(e) => setQuestion(e.target.value)}
             placeholder="Ask OMNIA AI about FCR rate, SLA risks, hub bottlenecks, or resolver load..."
             className="flex-1 rounded-md border border-[var(--border-main)] bg-[var(--bg-input)] px-3.5 py-2.5 text-base font-bold text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-blue-500 focus:outline-none"
